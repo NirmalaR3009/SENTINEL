@@ -11,10 +11,15 @@ from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from .llm import PlannerError, plan_task
+from .planner import PlannerError, plan_task
 
-ROOT=Path(__file__).parent.parent; load_dotenv(ROOT/'.env'); DB=ROOT/'sentinel.db'; POLICY=Path(__file__).parent/'policies.yaml'
-MASTER=os.getenv('SENTINEL_SECRET')
+ROOT=Path(__file__).parent.parent
+load_dotenv(ROOT/'.env', override=False)
+DB=ROOT/'sentinel.db'
+POLICY=Path(__file__).parent/'policies.yaml'
+
+MASTER=os.getenv('SENTINEL_SECRET', '').strip()
+MINIMUM_SECRET_LENGTH=32
 lock=threading.Lock()
 DEMO_PASSWORDS={'hr_user':'hr-demo-pass','finance_user':'finance-demo-pass','it_user':'it-demo-pass','admin':'admin-demo-pass','auditor':'auditor-demo-pass'}
 def now(): return datetime.now(timezone.utc).isoformat()
@@ -37,7 +42,10 @@ def conn():
  finally: c.close()
 def rows(c,q,args=()): return [dict(x) for x in c.execute(q,args).fetchall()]
 def require_config():
- if not MASTER: raise RuntimeError('SENTINEL_SECRET must be configured')
+ if not MASTER:
+  raise RuntimeError('SENTINEL_SECRET must be configured')
+ if len(MASTER.encode('utf-8')) < MINIMUM_SECRET_LENGTH:
+  raise RuntimeError('SENTINEL_SECRET must be at least 32 bytes')
 def redact_evidence(value):
  text=mask_pii(str(value))
  text=re.sub(r'("salary"\s*:\s*)\d+',r'\1"[SALARY REDACTED]"',text,flags=re.I)
@@ -247,7 +255,7 @@ async def control_plane_auth(request: Request, call_next):
  return await call_next(request)
 @app.on_event('startup')
 def startup():
- if not MASTER: raise RuntimeError('SENTINEL_SECRET must be configured')
+ require_config()
  init_db()
  with conn() as c: pending=[x[0] for x in c.execute("select id from runs where status in ('queued','running')").fetchall()]
  for rid in pending: threading.Thread(target=execute,args=(rid,),daemon=True).start()
@@ -367,9 +375,3 @@ def stats(request:Request):
   runs=c.execute('select count(*) from runs where agent_id in (select id from agents where team=?)',(request.state.user['team'],)).fetchone()[0] if where else c.execute('select count(*) from runs').fetchone()[0]
   pending=c.execute('select count(*) from approvals p join runs r on r.id=p.run_id join agents a on a.id=r.agent_id where p.status="pending" and a.team=?',(request.state.user['team'],)).fetchone()[0] if where else c.execute('select count(*) from approvals where status="pending"').fetchone()[0]
   return {'runs':runs,'pending':pending,'blocked':c.execute("select count(*) from events"+where+" and decision in ('DENY','SHIELD')" if where else "select count(*) from events where decision in ('DENY','SHIELD')",args).fetchone()[0],'events':rows(c,'select * from events'+where+' order by rowid desc limit 8',args),'decisions':rows(c,'select decision,count(*) n from events'+where+(' and' if where else ' where')+' decision!="" group by decision',args)}
-@app.post('/api/demo/all')
-def demo_all(request:Request):
- if request.state.user['role']!='admin': raise HTTPException(403,'Admin only')
- ids=[]
- for a,s in [('hr','s1'),('hr','s2'),('hr','s3'),('finance','s4'),('hr','s5'),('hr','s6'),('hr','s7')]:ids.append(start_run(a,s));time.sleep(.08)
- return {'runs':ids}

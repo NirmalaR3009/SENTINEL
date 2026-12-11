@@ -1,4 +1,4 @@
-"""Task planning through a constrained, OpenAI-compatible chat-completions API."""
+"""Task planning through a constrained chat-completions API."""
 from __future__ import annotations
 
 import json
@@ -54,7 +54,7 @@ def _mock_plan(task: str, permitted: dict[str, set[str]]) -> list[dict]:
             return [step]
     if "memory" in text and "read" in permitted.get("memory.team", set()):
         return [{"resource": "memory.team", "action": "read", "args": {}, "reason": "Recall scoped team memory"}]
-    raise PlannerError("Mock planner could not map this task to a supported read-only tool. Configure an LLM provider or use a demo scenario.")
+    raise PlannerError("The local planner could not map this task to a supported read-only tool. Configure remote task planning or request a supported read-only lookup.")
 
 
 def _validate_plan(content: str, permitted: dict[str, set[str]]) -> list[dict]:
@@ -107,16 +107,16 @@ def _validate_id(args: dict, key: str, maximum: int) -> None:
 
 def plan_task(task: str, agent_name: str, scopes: list[str]) -> list[dict]:
     permitted = _permitted_tools(scopes)
-    provider = os.getenv("LLM_PROVIDER", "mock").strip().lower()
-    if provider == "mock":
+    mode = os.getenv("TASK_PLANNER_MODE", "mock").strip().lower()
+    if mode == "mock":
         return _mock_plan(task, permitted)
-    if provider != "openai-compatible":
-        raise PlannerError("LLM_PROVIDER must be 'mock' or 'openai-compatible'.")
+    if mode != "remote":
+        raise PlannerError("TASK_PLANNER_MODE must be 'mock' or 'remote'.")
 
-    model = os.getenv("LLM_MODEL", "").strip()
-    base_url = os.getenv("LLM_BASE_URL", "").strip().rstrip("/")
-    if not model or not base_url:
-        raise PlannerError("Set LLM_MODEL and LLM_BASE_URL to enable the configured provider.")
+    engine = os.getenv("TASK_PLANNER_ENGINE", "").strip()
+    base_url = os.getenv("TASK_PLANNER_URL", "").strip().rstrip("/")
+    if not engine or not base_url:
+        raise PlannerError("Set TASK_PLANNER_ENGINE and TASK_PLANNER_URL to enable the configured service.")
 
     available = [
         {"resource": resource, "actions": sorted(actions)}
@@ -140,7 +140,7 @@ def plan_task(task: str, agent_name: str, scopes: list[str]) -> list[dict]:
         "Do not add arguments not listed in the schema."
     )
     body = json.dumps({
-        "model": model,
+        "model": engine,
         "temperature": 0,
         "max_tokens": 512,
         "stream": False,
@@ -151,9 +151,9 @@ def plan_task(task: str, agent_name: str, scopes: list[str]) -> list[dict]:
         ],
     }).encode()
     headers = {"Content-Type": "application/json"}
-    api_key = os.getenv("LLM_API_KEY", "").strip()
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    access_token = os.getenv("TASK_PLANNER_TOKEN", "").strip()
+    if access_token:
+        headers["Authorization"] = f"Bearer {access_token}"
     endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
     request = Request(endpoint, data=body, headers=headers, method="POST")
     try:
@@ -161,7 +161,7 @@ def plan_task(task: str, agent_name: str, scopes: list[str]) -> list[dict]:
             result = json.loads(response.read().decode())
         content = result["choices"][0]["message"]["content"]
     except (URLError, TimeoutError, OSError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
-        raise PlannerError("Configured LLM provider request failed or returned an invalid response.") from exc
+        raise PlannerError("Configured task service request failed or returned an invalid response.") from exc
     if not isinstance(content, str):
         raise PlannerError("Planner response content must be text.")
     return _validate_plan(content, permitted)

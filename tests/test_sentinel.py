@@ -2,13 +2,13 @@ import json, time, pytest
 from types import SimpleNamespace
 from fastapi.testclient import TestClient
 from app import main
-from app import llm
+from app import planner
 
 @pytest.fixture(autouse=True)
 def fresh(tmp_path,monkeypatch):
  monkeypatch.setattr(main,'DB',tmp_path/'sentinel-test.db')
  monkeypatch.setattr(main,'MASTER','test-master-secret-that-is-long-enough')
- monkeypatch.setenv('LLM_PROVIDER','mock')
+ monkeypatch.setenv('TASK_PLANNER_MODE','mock')
  main.init_db(True)
  yield
 
@@ -17,6 +17,16 @@ def token(agent='hr'):
 def auth(c,user='admin'):
  password=main.DEMO_PASSWORDS[user]
  return {'Authorization':'Bearer '+c.post('/api/login',json={'username':user,'password':password}).json()['token']}
+
+def test_missing_master_secret_is_rejected(monkeypatch):
+ monkeypatch.setattr(main,'MASTER','')
+ with pytest.raises(RuntimeError,match='SENTINEL_SECRET must be configured'):
+  main.require_config()
+
+def test_short_master_secret_is_rejected(monkeypatch):
+ monkeypatch.setattr(main,'MASTER','too-short')
+ with pytest.raises(RuntimeError,match='at least 32 bytes'):
+  main.require_config()
 
 def test_checkpoint_allow(): assert main.checkpoint(token(),'tool','hr.employees','read',run_id='test-run')['verdict']=='ALLOW'
 def test_scope_violation_denied(): assert main.checkpoint(token(),'tool','finance.expenses','read',run_id='test-run')['verdict']=='DENY'
@@ -89,10 +99,13 @@ def test_team_cannot_start_another_team_agent():
 def test_task_run_uses_scoped_mock_planner():
  with TestClient(main.app) as c:
   result=c.post('/api/runs',headers=auth(c,'hr_user'),json={'agent_id':'hr','scenario':'task','input':'Look up employee 2'}).json()
-  time.sleep(.5)
-  with main.conn() as db:
-   status=db.execute('select status from runs where id=?',(result['id'],)).fetchone()[0]
-   decisions=main.rows(db,'select type,decision from events where run_id=?',(result['id'],))
+  status='queued'
+  for _ in range(50):
+   with main.conn() as db:
+    status=db.execute('select status from runs where id=?',(result['id'],)).fetchone()[0]
+    decisions=main.rows(db,'select type,decision from events where run_id=?',(result['id'],))
+   if status!='running' and status!='queued':break
+   time.sleep(.1)
   assert status=='completed'
   assert any(event['type']=='checkpoint' and event['decision']=='ALLOW' for event in decisions)
   assert any(event['type']=='shield' and event['decision']=='ALLOW' for event in decisions)
@@ -108,11 +121,11 @@ def test_injection_in_task_is_quarantined():
    row=db.execute('select status,input from runs where id=?',(result['id'],)).fetchone()
   assert row['status']=='blocked'
   assert 'attacker@example.com' not in row['input']
-def test_real_planner_uses_configured_openai_compatible_endpoint(monkeypatch):
- monkeypatch.setenv('LLM_PROVIDER','openai-compatible')
- monkeypatch.setenv('LLM_BASE_URL','http://model.test/v1')
- monkeypatch.setenv('LLM_MODEL','demo-model')
- monkeypatch.setenv('LLM_API_KEY','demo-key')
+def test_real_planner_uses_configured_chat_endpoint(monkeypatch):
+ monkeypatch.setenv('TASK_PLANNER_MODE','remote')
+ monkeypatch.setenv('TASK_PLANNER_URL','http://service.test/v1')
+ monkeypatch.setenv('TASK_PLANNER_ENGINE','demo-engine')
+ monkeypatch.setenv('TASK_PLANNER_TOKEN','demo-key')
  seen={}
  class Response:
   def __enter__(self):return self
@@ -123,15 +136,15 @@ def test_real_planner_uses_configured_openai_compatible_endpoint(monkeypatch):
   seen['url']=request.full_url;seen['timeout']=timeout;seen['auth']=request.get_header('Authorization')
   seen['payload']=json.loads(request.data)
   return Response()
- monkeypatch.setattr(llm,'urlopen',fake_urlopen)
- result=llm.plan_task('Look up employee 2','HR Agent',['hr.employees:read'])
+ monkeypatch.setattr(planner,'urlopen',fake_urlopen)
+ result=planner.plan_task('Look up employee 2','HR Agent',['hr.employees:read'])
  assert result[0]['args']['employee']==2
- assert seen['url']=='http://model.test/v1/chat/completions'
+ assert seen['url']=='http://service.test/v1/chat/completions'
  assert seen['auth']=='Bearer demo-key'
-def test_model_planner_cannot_request_out_of_scope_tool():
+def test_planner_cannot_request_out_of_scope_tool():
  response=json.dumps({'steps':[{'resource':'finance.expenses','action':'read','args':{}}]})
- with pytest.raises(llm.PlannerError):
-  llm._validate_plan(response,{'hr.employees':{'read'}})
+ with pytest.raises(planner.PlannerError):
+  planner._validate_plan(response,{'hr.employees':{'read'}})
 def test_poisoned_resume_is_quarantined_after_read():
  rid=main.start_run('hr','s2');time.sleep(.6)
  with main.conn() as db:

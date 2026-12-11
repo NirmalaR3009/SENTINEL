@@ -1,4 +1,15 @@
 __pycache__/
+*.py[cod]
 .pytest_cache/
-sentinel.db
+.venv/
+
+# Local runtime and secret files
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+sentinel.db
+sentinel.db-journal
+sentinel.db-shm
+sentinel.db-wal
