@@ -1,0 +1,5 @@
+{
+  "expense_approval_threshold": 50000,
+  "redact_salary_without_scope": true,
+  "allowed_teams": ["hr", "finance", "it"]
+}
