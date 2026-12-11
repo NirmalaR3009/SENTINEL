@@ -8,7 +8,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/styles.css?v=dark-contrast-2">
+  <link rel="stylesheet" href="/static/styles.css?v=wordmark-9">
 </head>
 <body>
   <aside>
@@ -16,14 +16,16 @@
     <p class="sub">Governed agent control tower</p>
     <nav id="nav"></nav>
     <div class="sidebar-bottom">
+      <div id="session-user" class="session-user" hidden></div>
       <button onclick="toggleTheme()">◐ Toggle theme</button>
+      <button id="logout-button" onclick="logout()">↪ Sign out</button>
       <small>Acme Corp · Control Tower</small>
     </div>
   </aside>
   <main>
     <header>
       <div><p class="eyebrow">CONTROL TOWER</p><h1 id="title">Overview</h1></div>
-      <span class="live-indicator"><span></span> LIVE</span>
+      <div class="header-status"><span id="header-user"></span><span class="live-indicator"><span></span> LIVE</span></div>
     </header>
     <div id="toast"></div>
     <section id="content"></section>

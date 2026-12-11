@@ -10,6 +10,7 @@ let runsRefreshTimer;
 let replayRunId = '';
 let replayEventCount = 0;
 let chartDataSignature = '';
+let currentUser = null;
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
@@ -32,23 +33,105 @@ function showLogin() {
   controlToken = '';
   sessionStorage.removeItem('sentinel-session');
   if ($('#login-modal')) return;
+
+  const accounts = [
+    { username: 'admin', password: 'admin-demo-pass', label: 'Administrator', role: 'Full access' },
+    { username: 'auditor', password: 'auditor-demo-pass', label: 'Auditor', role: 'Read & verify' },
+    { username: 'hr_user', password: 'hr-demo-pass', label: 'HR team', role: 'HR workspace' },
+    { username: 'finance_user', password: 'finance-demo-pass', label: 'Finance team', role: 'Finance workspace' },
+    { username: 'it_user', password: 'it-demo-pass', label: 'IT team', role: 'IT workspace' }
+  ];
+
   const modal = document.createElement('div');
   modal.id = 'login-modal';
-  modal.style.cssText = 'position:fixed;inset:0;background:#0f172acc;display:grid;place-items:center;z-index:1000;padding:20px';
-  modal.innerHTML = `<form id="login-form" class="card" style="width:min(420px,100%);padding:28px">
-    <h2>SENTINEL sign in</h2><p class="muted">Use your demo account credentials.</p>
-    <label for="login-user">Account</label><select id="login-user" class="input" style="width:100%;margin:8px 0 16px">
-      <option value="admin">Admin</option><option value="auditor">Auditor</option>
-      <option value="hr_user">HR team</option><option value="finance_user">Finance team</option><option value="it_user">IT team</option>
-    </select>
-    <label for="login-password">Password</label><input id="login-password" class="input" type="password" required autocomplete="current-password" style="width:100%;margin:8px 0 16px">
-    <p id="login-error" role="alert" class="muted"></p><button class="primary" type="submit">Sign in</button>
-  </form>`;
+  modal.innerHTML = `
+    <div class="login-shell">
+      <aside class="login-brand-panel">
+        <div class="login-brand-mark">S</div>
+        <p class="login-kicker">ENTERPRISE CONTROL PLANE</p>
+        <div class="login-wordmark" aria-label="SENTINEL"><span>SENT</span><strong>INEL</strong></div>
+        <p class="login-brand-copy">One operational workspace for governed agents, approvals, policy checkpoints, and audit evidence.</p>
+        <div class="login-status"><span></span> SYSTEM OPERATIONAL</div>
+      </aside>
+
+      <main class="login-main">
+        <form id="login-form" class="login-card" novalidate>
+          <div class="login-heading">
+            <p class="login-kicker">SECURE ACCESS</p>
+            <h2>Sign in to Control Tower</h2>
+            <p>Use a temporary account to explore the system.</p>
+          </div>
+
+          <div class="login-fields">
+            <label for="login-user">Account</label>
+            <select id="login-user" required>
+              ${accounts.map(account => `<option value="${account.username}">${account.label} — ${account.username}</option>`).join('')}
+            </select>
+
+            <label for="login-password">Password</label>
+            <div class="password-field">
+              <input id="login-password" type="password" required autocomplete="current-password" placeholder="Enter password">
+              <button id="toggle-password" type="button" aria-label="Show password">Show</button>
+            </div>
+          </div>
+
+          <p id="login-error" role="alert" class="login-error"></p>
+          <button class="login-submit" type="submit">Enter Control Tower <span>→</span></button>
+
+          <div class="quick-login">
+            <div class="quick-login-heading">
+              <span>AUTHORIZED TEST ACCOUNTS</span>
+              <small>Select to enter</small>
+            </div>
+            <div class="quick-login-grid">
+              ${accounts.map(account => `
+                <button type="button" class="quick-account" data-user="${account.username}" data-password="${account.password}">
+                  <span class="quick-account-main">${account.label}</span>
+                  <span class="quick-account-role">${account.role}</span>
+                  <span class="quick-account-fill">Fill & sign in</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        </form>
+      </main>
+    </div>
+  `;
+
   document.body.append(modal);
+
+  $('#toggle-password').addEventListener('click', event => {
+    const password = $('#login-password');
+    const show = password.type === 'password';
+    password.type = show ? 'text' : 'password';
+    event.currentTarget.textContent = show ? 'Hide' : 'Show';
+    event.currentTarget.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+  });
+
+  document.querySelectorAll('.quick-account').forEach(button => {
+    button.addEventListener('click', () => {
+      $('#login-user').value = button.dataset.user;
+      $('#login-password').value = button.dataset.password;
+      $('#login-error').textContent = '';
+      $('#login-form').requestSubmit();
+    });
+  });
+
   $('#login-form').addEventListener('submit', async event => {
     event.preventDefault();
     const error = $('#login-error');
+    const submit = $('.login-submit');
     error.textContent = '';
+
+    if (!$('#login-password').value) {
+      error.textContent = 'Enter a password or choose a temporary account.';
+      $('#login-password').focus();
+      return;
+    }
+
+    submit.disabled = true;
+    submit.textContent = 'Verifying access…';
+
     try {
       const response = await fetch('/api/login', {
         method: 'POST',
@@ -58,11 +141,19 @@ function showLogin() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || 'Sign in failed');
       controlToken = result.token;
+      currentUser = result.user;
       sessionStorage.setItem('sentinel-session', controlToken);
-      modal.remove();
-      render();
+      sessionStorage.setItem('sentinel-user', JSON.stringify(currentUser));
+      modal.classList.add('login-success');
+      setTimeout(() => {
+        modal.remove();
+        nav();
+        render();
+      }, 180);
     } catch (errorValue) {
       error.textContent = errorValue.message;
+      submit.disabled = false;
+      submit.innerHTML = 'Enter Control Tower <span>→</span>';
     }
   });
 }
@@ -75,9 +166,30 @@ function toast(message) {
 }
 
 function nav() {
+  if (!currentUser) {
+    try { currentUser = JSON.parse(sessionStorage.getItem('sentinel-user') || 'null'); } catch (_) { currentUser = null; }
+  }
   $('#nav').innerHTML = pages.map(page =>
     `<button class="${page === current ? 'active' : ''}" onclick="go('${page}')">${escapeHtml(page)}</button>`
   ).join('');
+
+  const sessionUser = $('#session-user');
+  if (sessionUser && currentUser) {
+    sessionUser.hidden = false;
+    const team = currentUser.team || 'Global';
+    sessionUser.innerHTML = `<span class="session-avatar">${escapeHtml(currentUser.username.slice(0, 1).toUpperCase())}</span>
+      <span><b>${escapeHtml(currentUser.username)}</b><small>${escapeHtml(currentUser.role)} · ${escapeHtml(team)}</small></span>`;
+  } else if (sessionUser) {
+    sessionUser.hidden = true;
+  }
+
+  const headerUser = $('#header-user');
+  if (headerUser && currentUser) {
+    const team = currentUser.team || 'Global';
+    headerUser.textContent = `${currentUser.username} · ${team.toUpperCase()}`;
+  } else if (headerUser) {
+    headerUser.textContent = '';
+  }
 }
 
 function go(page) {
@@ -102,6 +214,30 @@ function toggleTheme() {
   updateChartTheme();
 }
 
+function logout() {
+  controlToken = '';
+  currentUser = null;
+  sessionStorage.removeItem('sentinel-session');
+  sessionStorage.removeItem('sentinel-user');
+
+  if (runsRefreshTimer) clearInterval(runsRefreshTimer);
+  runsRefreshTimer = undefined;
+  watchers.forEach(interval => clearInterval(interval));
+  watchers.clear();
+
+  if (overviewChart) {
+    overviewChart.destroy();
+    overviewChart = null;
+  }
+  chartDataSignature = '';
+  current = 'Overview';
+  nav();
+  $('#title').textContent = 'Overview';
+  $('#content').innerHTML = '';
+
+  showLogin();
+}
+
 function agentCards(agents) {
   return agents.map(agent => `<div class="card agent">
     <div class="row"><b>${escapeHtml(agent.name)}</b><span class="tag">v${escapeHtml(agent.version)}</span></div>
@@ -118,7 +254,7 @@ async function render() {
   try {
     if (current === 'Overview') {
       const agents = await api('agents');
-      content.innerHTML = `<div class="banner">Checkpoint gates every action. Shield inspects tool responses. Decisions are code-enforced. <span id="overview-updated" class="muted">Loading activity…</span></div>
+      content.innerHTML = `<div class="overview-header"><div><p class="section-kicker">CONTROL ROOM</p><h2>Operational overview</h2></div><span id="overview-updated" class="overview-updated">Loading live status…</span></div>
         <div class="grid stats">
           <div class="card"><div class="muted">Runs</div><div class="stat" id="stat-runs">—</div></div>
           <div class="card"><div class="muted">Blocked actions</div><div class="stat" id="stat-blocked">—</div></div>
