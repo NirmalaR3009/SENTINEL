@@ -18,6 +18,24 @@ def auth(c,user='admin'):
  password=main.DEMO_PASSWORDS[user]
  return {'Authorization':'Bearer '+c.post('/api/login',json={'username':user,'password':password}).json()['token']}
 
+def test_import_template_requires_team_scope():
+ with TestClient(main.app) as c:
+  hr=c.get('/api/imports/template/employees',headers=auth(c,'hr_user'))
+  assert hr.status_code==200
+  assert hr.headers['content-type'].startswith('application/vnd.openxmlformats')
+  denied=c.get('/api/imports/template/tickets',headers=auth(c,'hr_user'))
+  assert denied.status_code==403
+
+def test_import_preview_rejects_missing_columns():
+ from openpyxl import Workbook
+ workbook=Workbook(); sheet=workbook.active; sheet.append(['id','name'])
+ from io import BytesIO
+ output=BytesIO(); workbook.save(output)
+ with TestClient(main.app) as c:
+  response=c.post('/api/imports/preview',headers=auth(c,'hr_user'),data={'table':'employees'},files={'file':('employees.xlsx',output.getvalue(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')})
+  assert response.status_code==400
+  assert 'Missing required columns' in response.json()['detail']
+
 def test_missing_master_secret_is_rejected(monkeypatch):
  monkeypatch.setattr(main,'MASTER','')
  with pytest.raises(RuntimeError,match='SENTINEL_SECRET must be configured'):

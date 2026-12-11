@@ -6,11 +6,12 @@ from pathlib import Path
 from typing import Any
 import jwt
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from openpyxl import load_workbook
 from .planner import PlannerError, plan_task
 
 ROOT=Path(__file__).parent.parent
@@ -41,6 +42,72 @@ def conn():
  try: yield c; c.commit()
  finally: c.close()
 def rows(c,q,args=()): return [dict(x) for x in c.execute(q,args).fetchall()]
+
+EXCEL_TABLES={
+ 'employees':{
+  'team':'hr','required':('id','name','email','phone','pan','aadhaar','salary','team'),
+ },
+ 'expenses':{
+  'team':'finance','required':('id','claimant','amount','status','team'),
+ },
+ 'tickets':{
+  'team':'it','required':('id','requester','title','status'),
+ },
+}
+
+def read_excel_upload(contents:bytes,table:str):
+ if table not in EXCEL_TABLES:
+  raise HTTPException(400,'Unsupported import type')
+ if len(contents)>5*1024*1024:
+  raise HTTPException(413,'Excel file exceeds the 5 MB limit')
+ try:
+  workbook=load_workbook(filename=__import__('io').BytesIO(contents),read_only=True,data_only=True)
+  sheet=workbook.active
+ except Exception as exc:
+  raise HTTPException(400,'The uploaded file is not a readable Excel workbook') from exc
+
+ headers=[str(cell.value).strip().lower() if cell.value is not None else '' for cell in next(sheet.iter_rows(min_row=1,max_row=1))]
+ required=EXCEL_TABLES[table]['required']
+ missing=[name for name in required if name not in headers]
+ if missing:
+  workbook.close()
+  raise HTTPException(400,f"Missing required columns: {', '.join(missing)}")
+
+ preview=[]
+ errors=[]
+ for row_number,row in enumerate(sheet.iter_rows(min_row=2,values_only=True),start=2):
+  if not any(value is not None and str(value).strip() for value in row):
+   continue
+  record={headers[index]:row[index] if index<len(row) else None for index in range(len(headers)) if headers[index]}
+  if table=='employees':
+   valid=bool(record.get('id') and record.get('name') and record.get('email'))
+   if valid:
+    try:
+     record['id']=int(record['id']); record['salary']=int(record.get('salary') or 0)
+    except (TypeError,ValueError): valid=False
+   if record.get('team') not in ('hr','finance','it'): record['team']='hr';
+  elif table=='expenses':
+   valid=bool(record.get('id') and record.get('claimant'))
+   if valid:
+    try:
+     record['id']=int(record['id']); record['amount']=int(record['amount']); record['team']='finance'
+    except (TypeError,ValueError): valid=False
+   if record.get('status') not in ('submitted','approved','processed','rejected'): record['status']='submitted'
+  else:
+   valid=bool(record.get('id') and record.get('requester') and record.get('title'))
+   if valid:
+    try: record['id']=int(record['id'])
+    except (TypeError,ValueError): valid=False
+   if record.get('status') not in ('open','pending','resolved','closed'): record['status']='open'
+  if valid:
+   preview.append(record)
+  else:
+   errors.append({'row':row_number,'reason':'Required values or numeric fields are invalid'})
+  if len(preview)+len(errors)>=501:
+   errors.append({'row':502,'reason':'Workbook preview is limited to 500 rows'})
+   break
+ workbook.close()
+ return {'table':table,'headers':headers,'preview':preview[:100],'valid_rows':len(preview),'invalid_rows':len(errors),'errors':errors[:20]}
 def require_config():
  if not MASTER:
   raise RuntimeError('SENTINEL_SECRET must be configured')
@@ -271,6 +338,70 @@ def login(item:Login):
  return {'token':token,'user':profile}
 @app.get('/api/health')
 def health(): return {'ok':True}
+@app.get('/api/imports/template/{table}')
+def import_template(table:str,request:Request):
+ if table not in EXCEL_TABLES:
+  raise HTTPException(400,'Unsupported import type')
+ team=EXCEL_TABLES[table]['team']
+ if request.state.user['role']!='admin' and request.state.user['team']!=team:
+  raise HTTPException(403,'Not authorized to download this team template')
+ from openpyxl import Workbook
+ template=Workbook(); sheet=template.active; sheet.title=f'{table.title()} Template'
+ sheet.append(list(EXCEL_TABLES[table]['required']))
+ output=__import__('io').BytesIO(); template.save(output); output.seek(0)
+ return StreamingResponse(output,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':f'attachment; filename={table}-template.xlsx'})
+
+@app.post('/api/imports/preview')
+async def preview_import(table:str=Form(...),file:UploadFile=File(...),request:Request=None):
+ if not file.filename or not file.filename.lower().endswith(('.xlsx','.xlsm')):
+  raise HTTPException(400,'Upload an .xlsx or .xlsm Excel workbook')
+ if table not in EXCEL_TABLES:
+  raise HTTPException(400,'Unsupported import type')
+ team=EXCEL_TABLES[table]['team']
+ if request.state.user['role']!='admin' and request.state.user['team']!=team:
+  raise HTTPException(403,'Not authorized to import this team data')
+ contents=await file.read()
+ return read_excel_upload(contents,table)
+
+@app.post('/api/imports/commit')
+async def commit_import(table:str=Form(...),file:UploadFile=File(...),request:Request=None):
+ if not file.filename or not file.filename.lower().endswith(('.xlsx','.xlsm')):
+  raise HTTPException(400,'Upload an .xlsx or .xlsm Excel workbook')
+ if table not in EXCEL_TABLES:
+  raise HTTPException(400,'Unsupported import type')
+ team=EXCEL_TABLES[table]['team']
+ if request.state.user['role']!='admin' and request.state.user['team']!=team:
+  raise HTTPException(403,'Not authorized to import this team data')
+ contents=await file.read()
+ parsed=read_excel_upload(contents,table)
+ if parsed['invalid_rows']:
+  raise HTTPException(422,'Fix invalid spreadsheet rows before committing')
+ if parsed['valid_rows']==0:
+  raise HTTPException(400,'Spreadsheet contains no valid data rows')
+
+ workbook=load_workbook(filename=__import__('io').BytesIO(contents),read_only=True,data_only=True)
+ sheet=workbook.active
+ headers=[str(cell.value).strip().lower() if cell.value is not None else '' for cell in next(sheet.iter_rows(min_row=1,max_row=1))]
+ records=[]
+ for row in sheet.iter_rows(min_row=2,values_only=True):
+  if not any(value is not None and str(value).strip() for value in row): continue
+  record={headers[index]:row[index] if index<len(row) else None for index in range(len(headers)) if headers[index]}
+  records.append(record)
+ workbook.close()
+
+ inserted=0
+ with conn() as c:
+  for record in records:
+   if table=='employees':
+    c.execute('insert or replace into employees values(?,?,?,?,?,?,?,?)',(int(record['id']),str(record['name']),str(record.get('email','')),str(record.get('phone','')),str(record.get('pan','')),str(record.get('aadhaar','')),int(record.get('salary') or 0),record.get('team') if record.get('team') in ('hr','finance','it') else 'hr'))
+   elif table=='expenses':
+    c.execute('insert or replace into expenses values(?,?,?,?,?)',(int(record['id']),str(record['claimant']),int(record['amount']),str(record.get('status') or 'submitted'),'finance'))
+   else:
+    c.execute('insert or replace into tickets values(?,?,?,?)',(int(record['id']),str(record['requester']),str(record['title']),str(record.get('status') or 'open')))
+   inserted+=1
+ log('import','system','spreadsheet_import',table,file.filename,str(inserted),'ALLOW',f'{request.state.user["username"]} imported {inserted} rows')
+ return {'ok':True,'table':table,'imported':inserted}
+
 @app.get('/api/agents')
 def agents(q:str=''):
  with conn() as c:return [public_agent(x) for x in rows(c,'select * from agents where name like ? or tags like ?',(f'%{q}%',f'%{q}%'))]

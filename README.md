@@ -288,6 +288,24 @@ Do not expose these accounts on an untrusted network. Replace them with managed 
 - Admins can edit the policy document
 - Policy changes affect subsequent Checkpoint decisions
 
+## Excel Import
+
+Use **Import** to load synthetic workbook data into the existing datasets:
+
+- Employees require `id`, `name`, `email`, `phone`, `pan`, `aadhaar`, `salary`, and `team`.
+- Expenses require `id`, `claimant`, `amount`, `status`, and `team`.
+- Tickets require `id`, `requester`, `title`, and `status`.
+
+The workflow is:
+
+1. Select the team dataset.
+2. Download the matching Excel template.
+3. Fill in synthetic rows and save as `.xlsx` or `.xlsm`.
+4. Upload the workbook and choose **Preview import**.
+5. Review valid/invalid rows, then choose **Confirm import**.
+
+Imports are team-scoped. HR users cannot import Finance or IT data, Finance users cannot import HR or IT data, and IT users cannot import HR or Finance data. Admin users may import all datasets. Files are limited to 5 MB, valid rows are previewed, invalid workbooks are rejected, and committed imports are recorded in the audit stream.
+
 ## Synthetic Tasks
 
 The database contains fictional records only:

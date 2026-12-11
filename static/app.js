@@ -1,4 +1,4 @@
-const pages = ['Overview', 'Agents', 'Runs', 'Approvals', 'Memory', 'Black Box', 'Policies'];
+const pages = ['Overview', 'Agents', 'Import', 'Runs', 'Approvals', 'Memory', 'Black Box', 'Policies'];
 let current = 'Overview';
 let controlToken = sessionStorage.getItem('sentinel-session') || '';
 const watchers = new Map();
@@ -238,6 +238,54 @@ function logout() {
   showLogin();
 }
 
+async function previewImport() {
+  const file = $('#import-file')?.files?.[0];
+  const table = $('#import-table')?.value;
+  if (!file) return toast('Choose an Excel workbook first.');
+  const form = new FormData();
+  form.append('table', table);
+  form.append('file', file);
+  try {
+    const response = await fetch('/api/imports/preview', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${controlToken}` },
+      body: form
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Preview failed');
+    const rows = result.preview.map(row => `<tr>${Object.values(row).map(value => `<td>${escapeHtml(value)}</td>`).join('')}</tr>`).join('');
+    $('#import-preview').innerHTML = `<div class="import-summary"><div><span class="muted">Valid rows</span><b>${result.valid_rows}</b></div><div><span class="muted">Invalid rows</span><b>${result.invalid_rows}</b></div></div>
+      ${result.preview.length ? `<div class="table-scroll"><table><thead><tr>${Object.keys(result.preview[0]).map(key => `<th>${escapeHtml(key)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="empty">No valid rows found.</div>'}
+      ${result.errors.length ? `<div class="banner">${result.errors.map(error => `Row ${error.row}: ${escapeHtml(error.reason)}`).join('<br>')}</div>` : ''}
+      ${result.invalid_rows ? '' : `<button class="primary" onclick="commitImport()">Confirm import</button>`}`;
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function commitImport() {
+  const file = $('#import-file')?.files?.[0];
+  const table = $('#import-table')?.value;
+  if (!file) return toast('Choose an Excel workbook first.');
+  if (!confirm('Import these records into the selected team dataset?')) return;
+  const form = new FormData();
+  form.append('table', table);
+  form.append('file', file);
+  try {
+    const response = await fetch('/api/imports/commit', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${controlToken}` },
+      body: form
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Import failed');
+    toast(`${result.imported} records imported successfully`);
+    await previewImport();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
 function agentCards(agents) {
   return agents.map(agent => `<div class="card agent">
     <div class="row"><b>${escapeHtml(agent.name)}</b><span class="tag">v${escapeHtml(agent.version)}</span></div>
@@ -271,6 +319,23 @@ async function render() {
       const agents = await api('agents');
       content.innerHTML = `<div class="toolbar"><input placeholder="Search agents or tags" oninput="searchAgents(this.value)"></div>
         <div id="agents" class="grid agent-grid">${agentCards(agents)}</div>`;
+    } else if (current === 'Import') {
+      const available = currentUser?.role === 'admin'
+        ? '<option value="employees">Employees — HR</option><option value="expenses">Expenses — Finance</option><option value="tickets">Tickets — IT</option>'
+        : currentUser?.team === 'hr'
+          ? '<option value="employees">Employees — HR</option>'
+          : currentUser?.team === 'finance'
+            ? '<option value="expenses">Expenses — Finance</option>'
+            : currentUser?.team === 'it'
+              ? '<option value="tickets">Tickets — IT</option>'
+              : '';
+      content.innerHTML = `<div class="overview-header"><div><p class="section-kicker">DATA CONTROL</p><h2>Import data</h2></div><span class="overview-updated">XLSX · 5 MB maximum</span></div>
+        <div class="grid import-layout"><div class="card"><h2>Select workbook</h2><p class="muted">Preview and validate spreadsheet rows before they enter the team dataset.</p>
+        <div class="import-fields"><label>Dataset</label><select id="import-table">${available}</select>
+        <label>Excel workbook</label><input id="import-file" type="file" accept=".xlsx,.xlsm"></div>
+        <button class="primary" onclick="previewImport()">Preview import</button>
+        <div class="template-links"><a href="/api/imports/template/${currentUser?.team === 'hr' ? 'employees' : currentUser?.team === 'finance' ? 'expenses' : currentUser?.team === 'it' ? 'tickets' : 'employees'}" download>Download team template</a></div></div>
+        <div class="card"><h2>Validation preview</h2><div id="import-preview"><div class="empty">Choose a workbook to preview rows.</div></div></div></div>`;
     } else if (current === 'Runs') {
       const runs = await api('runs');
       content.innerHTML = `<div class="card"><h2>Run history</h2><table><thead><tr><th>Agent</th><th>Task</th><th>Status</th><th>Started</th><th></th></tr></thead><tbody>
